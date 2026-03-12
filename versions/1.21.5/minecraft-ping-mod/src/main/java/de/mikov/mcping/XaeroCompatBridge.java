@@ -4,7 +4,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import net.minecraft.util.math.Vec3d;
+
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -279,10 +282,33 @@ public final class XaeroCompatBridge {
         try {
             waypointSetAddMethod.invoke(context.waypointSet(), waypoint);
             removeOverlappingDefaultWaypoints(context, waypoint);
+            markWaypointSetChanged(context);
             return true;
         } catch (IllegalAccessException | InvocationTargetException ex) {
             LOGGER.debug("Failed to add Xaero waypoint: {}", ex.getMessage());
             return false;
+        }
+    }
+
+    private static void markWaypointSetChanged(WaypointContext context) {
+        Object waypointSet = context.waypointSet();
+        for (String methodName : new String[]{"setChanged", "setDirty", "markDirty", "setShouldSave"}) {
+            try {
+                Method m = waypointSet.getClass().getMethod(methodName, boolean.class);
+                m.invoke(waypointSet, true);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Exception ignored) {
+            }
+        }
+        for (String methodName : new String[]{"setChanged", "setDirty", "markDirty"}) {
+            try {
+                Method m = waypointSet.getClass().getMethod(methodName);
+                m.invoke(waypointSet);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -360,6 +386,64 @@ public final class XaeroCompatBridge {
 
     private static String normalize(String value) {
         return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Checks if the given screen is Xaero's WorldMap GUI.
+     */
+    public static boolean isWorldMapScreen(Object screen) {
+        if (screen == null || !ensureXaeroPresent()) return false;
+        try {
+            Class<?> guiMapClass = Class.forName("xaero.map.gui.GuiMap");
+            return guiMapClass.isAssignableFrom(screen.getClass());
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Reads the mouseBlockPosX/Y/Z fields directly from Xaero's GuiMap.
+     * These are the world coordinates displayed at the top of the worldmap screen.
+     */
+    public static Vec3d getWorldMapMouseBlockPos(Object screen) {
+        if (screen == null || !isWorldMapScreen(screen)) return null;
+        try {
+            int x = getIntFieldDeep(screen, "mouseBlockPosX");
+            int y = getIntFieldDeep(screen, "mouseBlockPosY");
+            int z = getIntFieldDeep(screen, "mouseBlockPosZ");
+            return new Vec3d(x + 0.5, y, z + 0.5);
+        } catch (Exception e) {
+            LOGGER.debug("Failed to read WorldMap mouseBlockPos: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static double getDoubleFieldDeep(Object obj, String fieldName) throws Exception {
+        Class<?> clazz = obj.getClass();
+        while (clazz != null) {
+            try {
+                Field f = clazz.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.getDouble(obj);
+            } catch (NoSuchFieldException ignored) {
+                clazz = clazz.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(fieldName);
+    }
+
+    private static int getIntFieldDeep(Object obj, String fieldName) throws Exception {
+        Class<?> clazz = obj.getClass();
+        while (clazz != null) {
+            try {
+                Field f = clazz.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.getInt(obj);
+            } catch (NoSuchFieldException ignored) {
+                clazz = clazz.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(fieldName);
     }
 
     private record WaypointContext(Object waypointSet) {

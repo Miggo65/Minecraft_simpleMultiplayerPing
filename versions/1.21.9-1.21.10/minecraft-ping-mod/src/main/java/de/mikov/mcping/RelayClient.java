@@ -1,5 +1,7 @@
 package de.mikov.mcping;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
@@ -10,6 +12,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -38,6 +43,7 @@ public class RelayClient {
     private WebSocket webSocket;
     private volatile boolean connecting;
     private long lastConnectAttemptMs;
+    private volatile List<String> partyMembers = Collections.emptyList();
 
     public RelayClient(MinecraftClient client, PingManager pingManager, PartyState partyState, String relayUrl) {
         this.client = client;
@@ -128,9 +134,14 @@ public class RelayClient {
         return relayUrl;
     }
 
+    public List<String> partyMembers() {
+        return partyMembers;
+    }
+
     public void close() {
         WebSocket ws = webSocket;
         webSocket = null;
+        partyMembers = Collections.emptyList();
         if (ws != null) {
             try {
                 ws.sendClose(WebSocket.NORMAL_CLOSURE, "client-reload");
@@ -201,7 +212,17 @@ public class RelayClient {
                 }
 
                 JsonObject obj = JsonParser.parseString(message).getAsJsonObject();
-                if (!"ping".equals(readRequiredString(obj, "type", 16))) {
+                String type = readRequiredString(obj, "type", 16);
+                if (type == null) {
+                    return;
+                }
+
+                if ("members".equals(type)) {
+                    handleMembers(obj);
+                    return;
+                }
+
+                if (!"ping".equals(type)) {
                     return;
                 }
 
@@ -236,9 +257,34 @@ public class RelayClient {
                         Math.round(z),
                         dimension);
 
-                client.execute(() -> pingManager.addPing(sender, new Vec3d(x, y, z), serverId, dimension, pingType));
+                Vec3d pingPos = new Vec3d(x, y, z);
+                client.execute(() -> {
+                    pingManager.addPing(sender, pingPos, serverId, dimension, pingType);
+                    PingClientMod mod = PingClientMod.instance();
+                    if (mod != null) {
+                        mod.playPingSound(client, pingPos);
+                    }
+                });
             } catch (RuntimeException ignored) {
             }
+        }
+
+        private void handleMembers(JsonObject obj) {
+            if (!obj.has("players") || !obj.get("players").isJsonArray()) {
+                return;
+            }
+            JsonArray arr = obj.getAsJsonArray("players");
+            List<String> members = new ArrayList<>(arr.size());
+            for (JsonElement el : arr) {
+                if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+                    String name = el.getAsString().trim();
+                    if (!name.isEmpty() && name.length() <= MAX_PLAYER_LENGTH) {
+                        members.add(name);
+                    }
+                }
+            }
+            partyMembers = Collections.unmodifiableList(members);
+            LOGGER.info("Party members updated: {}", members);
         }
 
         private static String readRequiredString(JsonObject obj, String key, int maxLength) {

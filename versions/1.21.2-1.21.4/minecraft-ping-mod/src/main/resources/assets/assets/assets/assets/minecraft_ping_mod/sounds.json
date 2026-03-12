@@ -1,0 +1,8 @@
+{
+  "ping": {
+    "subtitle": "Ping",
+    "sounds": [
+      "minecraft_ping_mod:ping_sound"
+    ]
+  }
+}

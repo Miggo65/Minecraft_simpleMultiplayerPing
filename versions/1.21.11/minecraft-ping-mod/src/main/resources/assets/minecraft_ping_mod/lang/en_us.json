@@ -1,6 +1,6 @@
 {
-  "key.category.simplemultiplayerping.general": "simpleMultiplayerPing",
-  "category.mcping": "simpleMultiplayerPing",
+  "key.category.simplemultiplayerping.general": "SimpleMultiplayerPing",
+  "category.mcping": "SimpleMultiplayerPing",
   "key.mcping.ping": "Place Ping",
   "key.mcping.party": "Open Party Menu",
   "mcping.settings.title": "SimpleMultiplayerPing Settings",

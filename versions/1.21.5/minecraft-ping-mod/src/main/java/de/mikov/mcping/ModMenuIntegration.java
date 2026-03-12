@@ -13,7 +13,7 @@ public class ModMenuIntegration implements ModMenuApi {
             if (mod == null || mod.config() == null) {
                 return parentScreen;
             }
-            return new PingSettingsScreen(parentScreen, mod.config());
+            return new MainSettingsScreen(parentScreen, mod.config(), mod.getPartyState(), mod.getRelayClient());
         };
     }
 }

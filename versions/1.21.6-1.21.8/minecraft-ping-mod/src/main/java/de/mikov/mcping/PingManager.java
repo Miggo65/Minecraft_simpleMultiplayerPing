@@ -8,6 +8,7 @@ import java.util.List;
 
 public class PingManager {
     private static final int MAX_PINGS_PER_SENDER = 2;
+    public static final long FADE_DURATION_MS = 400;
 
     private final PingConfig config;
     private final List<PingRecord> pings = new ArrayList<>();
@@ -68,7 +69,7 @@ public class PingManager {
         Iterator<PingRecord> iterator = pings.iterator();
         while (iterator.hasNext()) {
             PingRecord ping = iterator.next();
-            if (ping.expired(nowMs)) {
+            if (nowMs >= ping.expiresAtMs() + FADE_DURATION_MS) {
                 XaeroCompatBridge.removePing(ping);
                 iterator.remove();
             }

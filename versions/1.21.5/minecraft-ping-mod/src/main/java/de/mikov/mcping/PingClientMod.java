@@ -7,8 +7,12 @@ import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.client.util.InputUtil;
+import net.minecraft.sound.SoundCategory;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.Vec3d;
@@ -28,6 +32,10 @@ public class PingClientMod implements ClientModInitializer {
     private static final String DEFAULT_PARTY_CODE = "1";
     private static final long SELECTION_DELAY_MS = 120;
     private static final String KEY_CATEGORY_TRANSLATION = "key.categories.simplemultiplayerping";
+    private static final float PING_SOUND_MAX_DISTANCE = 256.0f;
+
+    private static final Identifier PING_SOUND_ID = Identifier.of("minecraft_ping_mod", "ping");
+    private static final SoundEvent PING_SOUND_EVENT = SoundEvent.of(PING_SOUND_ID);
 
     private KeyBinding pingKey;
     private KeyBinding partyMenuKey;
@@ -45,6 +53,8 @@ public class PingClientMod implements ClientModInitializer {
     private boolean isPingWheelOpen;
     private PingType selectedPingType = PingType.NORMAL;
     private Vec3d savedPingTarget = null;
+    private boolean socialKeyUnbound = false;
+    private boolean worldMapMiddleDown = false;
 
     @Override
     public void onInitializeClient() {
@@ -56,13 +66,13 @@ public class PingClientMod implements ClientModInitializer {
         relayClient = new RelayClient(client, pingManager, partyState, relayUrlInUse);
         LOGGER.info("Minecraft Ping Mod initialized. relayUrl={} selectionDelayMs={}", relayUrlInUse, SELECTION_DELAY_MS);
 
-        pingKey = KeyBindingHelper.registerKeyBinding(createKeyBindingCompat(
+        pingKey = KeyBindingHelper.registerKeyBinding(createKeyBinding(
             "key.mcping.ping",
             InputUtil.Type.MOUSE,
             GLFW.GLFW_MOUSE_BUTTON_MIDDLE
         ));
 
-        partyMenuKey = KeyBindingHelper.registerKeyBinding(createKeyBindingCompat(
+        partyMenuKey = KeyBindingHelper.registerKeyBinding(createKeyBinding(
             "key.mcping.party",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_P
@@ -88,6 +98,18 @@ public class PingClientMod implements ClientModInitializer {
 
     public PingConfig config() {
         return config;
+    }
+
+    public PingManager getPingManager() {
+        return pingManager;
+    }
+
+    public PartyState getPartyState() {
+        return partyState;
+    }
+
+    public RelayClient getRelayClient() {
+        return relayClient;
     }
 
     public static PingClientMod instance() {
@@ -125,17 +147,50 @@ public class PingClientMod implements ClientModInitializer {
     }
 
     private void onClientTick(MinecraftClient client) {
+        if (!socialKeyUnbound && client.options != null) {
+            client.options.socialInteractionsKey.setBoundKey(InputUtil.UNKNOWN_KEY);
+            KeyBinding.updateKeysByCode();
+            socialKeyUnbound = true;
+        }
         ensureRelayClientMatchesConfig(client);
         applyDefaultPartyForCurrentServer();
         relayClient.tick();
 
         while (partyMenuKey.wasPressed()) {
-            LOGGER.info("Opening party menu");
-            client.setScreen(new PartyScreen(client, partyState, relayClient));
+            LOGGER.info("Opening main settings menu");
+            client.setScreen(new MainSettingsScreen(null, config, partyState, relayClient));
         }
 
         boolean pressed = isKeyPhysicallyPressed(pingKey);
         long now = System.currentTimeMillis();
+
+        // Handle Xaero's WorldMap middle-click ping
+        if (client.currentScreen != null && XaeroCompatBridge.isWorldMapScreen(client.currentScreen)) {
+            boolean middleDown = GLFW.glfwGetMouseButton(client.getWindow().getHandle(), GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
+            if (middleDown && !worldMapMiddleDown) {
+                worldMapMiddleDown = true;
+                Vec3d worldPos = XaeroCompatBridge.getWorldMapMouseBlockPos(client.currentScreen);
+                if (worldPos != null) {
+                    sendPingAtPosition(client, worldPos, PingType.NORMAL);
+                    // Force worldmap to refresh by re-initializing the screen next tick
+                    var screenRef = client.currentScreen;
+                    client.execute(() -> {
+                        if (client.currentScreen == screenRef && screenRef != null) {
+                            screenRef.resize(
+                                client,
+                                client.getWindow().getScaledWidth(),
+                                client.getWindow().getScaledHeight()
+                            );
+                        }
+                    });
+                }
+            } else if (!middleDown) {
+                worldMapMiddleDown = false;
+            }
+            pingKeyDown = false;
+            return;
+        }
+        worldMapMiddleDown = false;
 
         // Key just pressed
         if (pressed && !pingKeyDown) {
@@ -166,6 +221,7 @@ public class PingClientMod implements ClientModInitializer {
                 setPingWheelOpen(client, false);
                 PingType typeToSend = selectedPingType;
                 selectedPingType = PingType.NORMAL;
+                savedPingTarget = null; // resolve fresh target at release position
                 trySendPingAtCrosshair(client, typeToSend);
             } else {
                 trySendPingAtCrosshair(client, PingType.NORMAL);
@@ -238,13 +294,25 @@ public class PingClientMod implements ClientModInitializer {
             return;
         }
 
+        sendPingAtPosition(client, pos, pingType);
+    }
+
+    public void sendPingAtPosition(MinecraftClient client, Vec3d pos, PingType pingType) {
+        if (client.player == null || client.world == null) return;
+
+        if (!partyState.inParty()) {
+            client.player.sendMessage(Text.literal("Open the party menu with P and join a party first."), true);
+            return;
+        }
+
         String serverId = partyState.serverId();
         String dimension = PingRenderUtil.currentDimensionKey(client);
         String playerName = client.getSession().getUsername();
 
         pingManager.addPing(playerName, pos, serverId, dimension, pingType);
         relayClient.sendPing(pos, dimension, pingType);
-        LOGGER.info("Local ping created sender={} party={} serverId={} type={} pos=({}, {}, {}) dimension={}",
+        playPingSound(client, pos);
+        LOGGER.info("Ping created sender={} party={} serverId={} type={} pos=({}, {}, {}) dimension={}",
             playerName,
             partyState.partyCode(),
             serverId,
@@ -279,6 +347,33 @@ public class PingClientMod implements ClientModInitializer {
         return null;
     }
 
+    public void playPingSound(MinecraftClient client, Vec3d pingPos) {
+        float baseVolume = config.pingSoundVolume;
+        if (baseVolume <= 0.0f || client.player == null) return;
+
+        double distance = Math.sqrt(
+            (client.player.getX() - pingPos.x) * (client.player.getX() - pingPos.x)
+          + (client.player.getY() - pingPos.y) * (client.player.getY() - pingPos.y)
+          + (client.player.getZ() - pingPos.z) * (client.player.getZ() - pingPos.z)
+        );
+
+        double configuredPingDistance = config.visiblePingDistanceLimit();
+        if (configuredPingDistance > 0.0 && distance > configuredPingDistance) {
+            return;
+        }
+
+        if (distance > PING_SOUND_MAX_DISTANCE) return;
+        float attenuation = 1.0f - (float) (distance / PING_SOUND_MAX_DISTANCE);
+        float finalVolume = baseVolume * attenuation;
+        if (finalVolume <= 0.001f) return;
+
+        client.getSoundManager().play(new PositionedSoundInstance(
+            PING_SOUND_EVENT, SoundCategory.PLAYERS,
+            finalVolume, 1.0f, client.world.random,
+            client.player.getX(), client.player.getY(), client.player.getZ()
+        ));
+    }
+
     private void ensureRelayClientMatchesConfig(MinecraftClient client) {
         String desiredRelayUrl = PingConfig.normalizeRelayUrl(config.relayUrl);
         if (desiredRelayUrl.equals(relayUrlInUse)) {
@@ -310,6 +405,10 @@ public class PingClientMod implements ClientModInitializer {
         PingRenderUtil.resetAssignedPlayerColors();
         relayClient.sendJoin(DEFAULT_PARTY_CODE, serverId);
         LOGGER.info("Auto-joined default party={} for serverId={}", DEFAULT_PARTY_CODE, serverId);
+    }
+
+    private static KeyBinding createKeyBinding(String translationKey, InputUtil.Type inputType, int code) {
+        return createKeyBindingCompat(translationKey, inputType, code);
     }
 
     private static KeyBinding createKeyBindingCompat(String translationKey, InputUtil.Type inputType, int code) {
