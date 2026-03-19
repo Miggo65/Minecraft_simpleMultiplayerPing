@@ -7,19 +7,20 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.Vec3d;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class RelayClient {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcping-relay-client");
@@ -30,6 +31,12 @@ public class RelayClient {
     private static final int MAX_PLAYER_LENGTH = 32;
     private static final int MAX_SERVER_ID_LENGTH = 96;
     private static final int MAX_DIMENSION_LENGTH = 96;
+
+    private static final long DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000L;
+    private static final long DEFAULT_HEARTBEAT_TIMEOUT_MS = 60_000L;
+
+    private static final int PING_RATE_MAX = 12;
+    private static final long PING_RATE_WINDOW_MS = 1_000L;
 
     private final MinecraftClient client;
     private final PingManager pingManager;
@@ -42,8 +49,17 @@ public class RelayClient {
 
     private WebSocket webSocket;
     private volatile boolean connecting;
-    private long lastConnectAttemptMs;
+    private long nextReconnectAllowedMs;
+    private int reconnectAttempts;
+
     private volatile List<String> partyMembers = Collections.emptyList();
+
+    private volatile long heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS;
+    private volatile long heartbeatTimeoutMs = DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    private volatile long lastHeartbeatSentMs;
+    private volatile long lastServerEventMs = System.currentTimeMillis();
+
+    private final Deque<Long> recentPings = new ArrayDeque<>();
 
     public RelayClient(MinecraftClient client, PingManager pingManager, PartyState partyState, String relayUrl) {
         this.client = client;
@@ -53,50 +69,82 @@ public class RelayClient {
     }
 
     public void tick() {
-        if (webSocket == null && !connecting) {
-            long now = System.currentTimeMillis();
-            if (now - lastConnectAttemptMs > 5_000L) {
-                connect();
+        long now = System.currentTimeMillis();
+
+        if (!partyState.inParty()) {
+            close();
+            return;
+        }
+
+        if (webSocket == null && !connecting && now >= nextReconnectAllowedMs) {
+            connect();
+        }
+
+        if (webSocket != null) {
+            if (heartbeatIntervalMs > 0 && now - lastHeartbeatSentMs >= heartbeatIntervalMs) {
+                sendHeartbeat();
+            }
+
+            if (heartbeatTimeoutMs > 0 && now - lastServerEventMs > heartbeatTimeoutMs) {
+                LOGGER.warn("Heartbeat timeout ({}ms). Reconnecting...", heartbeatTimeoutMs);
+                scheduleReconnect(false);
             }
         }
     }
 
     public void connect() {
-        lastConnectAttemptMs = System.currentTimeMillis();
         connecting = true;
         LOGGER.info("Connecting to relay {}", relayUrl);
 
-        httpClient.newWebSocketBuilder()
-                .buildAsync(URI.create(relayUrl), new Listener())
-                .whenComplete((ws, err) -> {
-                    connecting = false;
-                    if (err == null) {
-                        webSocket = ws;
-                        LOGGER.info("Connected to relay {}", relayUrl);
-                        sendHelloIfPartyActive();
-                    } else {
-                        webSocket = null;
-                        LOGGER.warn("Relay connection failed: {}", err.getMessage());
-                    }
-                });
+        try {
+            httpClient.newWebSocketBuilder()
+                    .buildAsync(URI.create(relayUrl), new Listener())
+                    .whenComplete((ws, err) -> {
+                        connecting = false;
+                        if (err == null) {
+                            webSocket = ws;
+                            reconnectAttempts = 0;
+                            lastServerEventMs = System.currentTimeMillis();
+                            LOGGER.info("Connected to relay {}", relayUrl);
+                            sendHelloOrResume();
+                        } else {
+                            webSocket = null;
+                            LOGGER.warn("Relay connection failed: {}", err.getMessage());
+                            scheduleReconnect(false);
+                        }
+                    });
+        } catch (IllegalArgumentException | NullPointerException ex) {
+            connecting = false;
+            LOGGER.error("Invalid relay URL '{}', cannot connect: {}", relayUrl, ex.getMessage());
+            scheduleReconnect(false);
+        }
     }
 
     public void sendJoin(String partyCode, String serverId) {
-        JsonObject payload = new JsonObject();
-        payload.addProperty("type", "join");
-        payload.addProperty("party", partyCode);
-        payload.addProperty("serverId", serverId);
-        payload.addProperty("player", getPlayerName());
-        sendJson(payload);
-        LOGGER.info("Join sent party={} serverId={} player={}", partyCode, serverId, getPlayerName());
+        partyState.joinParty(partyCode, serverId);
+        onPartyStateChanged();
+    }
+
+    public void onPartyStateChanged() {
+        partyMembers = Collections.emptyList();
+        lastServerEventMs = System.currentTimeMillis();
+        if (webSocket != null) {
+            sendHelloOrResume();
+        } else {
+            scheduleReconnect(true);
+        }
     }
 
     public void sendLeave() {
+        PartySnapshot party = snapshot();
         JsonObject payload = new JsonObject();
         payload.addProperty("type", "leave");
+        payload.addProperty("party", party.partyCode);
+        payload.addProperty("serverId", party.serverId);
+        payload.addProperty("instanceId", party.instanceId);
         payload.addProperty("player", getPlayerName());
         sendJson(payload);
-        LOGGER.info("Leave sent player={}", getPlayerName());
+        partyState.setSessionId("");
     }
 
     public void sendPing(Vec3d pos, String dimension, PingType pingType) {
@@ -104,10 +152,18 @@ public class RelayClient {
             return;
         }
 
+        long now = System.currentTimeMillis();
+        if (!allowPing(now)) {
+            LOGGER.warn("Ping rate-limit hit; dropping ping");
+            return;
+        }
+
+        PartySnapshot party = snapshot();
         JsonObject payload = new JsonObject();
         payload.addProperty("type", "ping");
-        payload.addProperty("party", partyState.partyCode());
-        payload.addProperty("serverId", partyState.serverId());
+        payload.addProperty("party", party.partyCode);
+        payload.addProperty("serverId", party.serverId);
+        payload.addProperty("instanceId", party.instanceId);
         payload.addProperty("player", getPlayerName());
         payload.addProperty("x", pos.x);
         payload.addProperty("y", pos.y);
@@ -115,15 +171,6 @@ public class RelayClient {
         payload.addProperty("dimension", dimension);
         payload.addProperty("pingType", pingType.wireValue());
         sendJson(payload);
-        LOGGER.info("Ping sent party={} serverId={} player={} type={} pos=({}, {}, {}) dimension={}",
-            partyState.partyCode(),
-            partyState.serverId(),
-            getPlayerName(),
-            pingType,
-            Math.round(pos.x),
-            Math.round(pos.y),
-            Math.round(pos.z),
-            dimension);
     }
 
     public boolean isConnected() {
@@ -144,16 +191,58 @@ public class RelayClient {
         partyMembers = Collections.emptyList();
         if (ws != null) {
             try {
-                ws.sendClose(WebSocket.NORMAL_CLOSURE, "client-reload");
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "client-close");
             } catch (RuntimeException ignored) {
             }
         }
     }
 
-    private void sendHelloIfPartyActive() {
-        if (partyState.inParty()) {
-            sendJoin(partyState.partyCode(), partyState.serverId());
+    private void sendHeartbeat() {
+        lastHeartbeatSentMs = System.currentTimeMillis();
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "heartbeat");
+        String sid = partyState.sessionId();
+        if (!sid.isBlank()) {
+            payload.addProperty("sessionId", sid);
         }
+        sendJson(payload);
+    }
+
+    private void sendHelloOrResume() {
+        PartySnapshot party = snapshot();
+        if (!party.isValid()) {
+            return;
+        }
+        if (!party.sessionId.isBlank()) {
+            sendResume(party);
+        } else {
+            sendHello(party);
+        }
+    }
+
+    private void sendHello(PartySnapshot party) {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "hello");
+        payload.addProperty("serverId", party.serverId);
+        payload.addProperty("instanceId", party.instanceId);
+        payload.addProperty("party", party.partyCode);
+        payload.addProperty("player", getPlayerName());
+        sendJson(payload);
+    }
+
+    private void sendResume(PartySnapshot party) {
+        JsonObject payload = new JsonObject();
+        payload.addProperty("type", "resume");
+        payload.addProperty("serverId", party.serverId);
+        payload.addProperty("instanceId", party.instanceId);
+        payload.addProperty("party", party.partyCode);
+        payload.addProperty("player", getPlayerName());
+        payload.addProperty("sessionId", party.sessionId);
+        sendJson(payload);
+    }
+
+    private PartySnapshot snapshot() {
+        return new PartySnapshot(partyState.partyCode(), partyState.serverId(), partyState.instanceId(), partyState.sessionId());
     }
 
     private void sendJson(JsonObject payload) {
@@ -169,6 +258,32 @@ public class RelayClient {
             return "unknown";
         }
         return client.getSession().getUsername();
+    }
+
+    private boolean allowPing(long now) {
+        while (!recentPings.isEmpty() && now - recentPings.peekFirst() > PING_RATE_WINDOW_MS) {
+            recentPings.removeFirst();
+        }
+        if (recentPings.size() >= PING_RATE_MAX) {
+            return false;
+        }
+        recentPings.addLast(now);
+        return true;
+    }
+
+    private void scheduleReconnect(boolean immediate) {
+        close();
+
+        long now = System.currentTimeMillis();
+        long delayMs;
+        if (immediate) {
+            delayMs = 0L;
+            reconnectAttempts = 0;
+        } else {
+            reconnectAttempts = Math.min(reconnectAttempts + 1, 7);
+            delayMs = Math.min(30_000L, 1_000L * (1L << reconnectAttempts));
+        }
+        nextReconnectAllowedMs = now + delayMs;
     }
 
     private class Listener implements WebSocket.Listener {
@@ -196,6 +311,7 @@ public class RelayClient {
         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
             RelayClient.this.webSocket = null;
             LOGGER.warn("Relay connection closed status={} reason={}", statusCode, reason);
+            scheduleReconnect(false);
             return CompletableFuture.completedFuture(null);
         }
 
@@ -203,11 +319,12 @@ public class RelayClient {
         public void onError(WebSocket webSocket, Throwable error) {
             RelayClient.this.webSocket = null;
             LOGGER.warn("Relay socket error: {}", error.getMessage());
+            scheduleReconnect(false);
         }
 
         private void handleMessage(String message) {
             try {
-                if (message == null || message.length() == 0 || message.length() > MAX_INBOUND_MESSAGE_CHARS) {
+                if (message == null || message.isEmpty() || message.length() > MAX_INBOUND_MESSAGE_CHARS) {
                     return;
                 }
 
@@ -217,8 +334,18 @@ public class RelayClient {
                     return;
                 }
 
+                if ("welcome".equals(type)) {
+                    handleWelcome(obj);
+                    return;
+                }
+
                 if ("members".equals(type)) {
                     handleMembers(obj);
+                    return;
+                }
+
+                if ("error".equals(type)) {
+                    handleError(obj);
                     return;
                 }
 
@@ -227,16 +354,17 @@ public class RelayClient {
                 }
 
                 String sender = readRequiredString(obj, "player", MAX_PLAYER_LENGTH);
+                String party = readRequiredString(obj, "party", 16);
                 String serverId = readRequiredString(obj, "serverId", MAX_SERVER_ID_LENGTH);
                 String dimension = readRequiredString(obj, "dimension", MAX_DIMENSION_LENGTH);
                 Double x = readRequiredNumber(obj, "x");
                 Double y = readRequiredNumber(obj, "y");
                 Double z = readRequiredNumber(obj, "z");
-                if (sender == null || serverId == null || dimension == null || x == null || y == null || z == null) {
+                if (sender == null || party == null || serverId == null || dimension == null || x == null || y == null || z == null) {
                     return;
                 }
 
-                if (!isValidIdentifier(serverId) || !isValidIdentifier(dimension)) {
+                if (!isValidIdentifier(serverId) || !isValidIdentifier(dimension) || !isValidIdentifier(party)) {
                     return;
                 }
                 if (!isWithinBounds(x, y, z)) {
@@ -245,101 +373,169 @@ public class RelayClient {
 
                 PingType pingType = obj.has("pingType") ? PingType.fromWire(obj.get("pingType").getAsString()) : PingType.NORMAL;
 
-                if (!partyState.inParty() || !partyState.serverId().equals(serverId)) {
+                if (!partyState.inParty()) {
                     return;
                 }
 
-                LOGGER.info("Ping received sender={} type={} pos=({}, {}, {}) dimension={}",
-                        sender,
-                        pingType,
-                        Math.round(x),
-                        Math.round(y),
-                        Math.round(z),
-                        dimension);
+                PartySnapshot snapshot = snapshot();
+                if (!snapshot.serverId.equals(serverId) || !snapshot.partyCode.equalsIgnoreCase(party)) {
+                    return;
+                }
+
+                lastServerEventMs = System.currentTimeMillis();
 
                 Vec3d pingPos = new Vec3d(x, y, z);
-                client.execute(() -> {
-                    pingManager.addPing(sender, pingPos, serverId, dimension, pingType);
-                    PingClientMod mod = PingClientMod.instance();
-                    if (mod != null) {
-                        mod.playPingSound(client, pingPos);
-                    }
-                });
-            } catch (RuntimeException ignored) {
+                pingManager.addPing(sender, pingPos, serverId, dimension, pingType);
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Failed to handle relay message: {}", ex.getMessage());
+            }
+        }
+
+        private void handleWelcome(JsonObject obj) {
+            lastServerEventMs = System.currentTimeMillis();
+
+            String sessionId = readRequiredString(obj, "sessionId", 128);
+            if (sessionId != null) {
+                partyState.setSessionId(sessionId);
+            }
+
+            Long interval = readOptionalLong(obj, "heartbeatIntervalMs");
+            Long timeout = readOptionalLong(obj, "heartbeatTimeoutMs");
+            if (interval != null && interval > 0) {
+                heartbeatIntervalMs = Math.max(2_000L, interval);
+            }
+            if (timeout != null && timeout > 0) {
+                heartbeatTimeoutMs = Math.max(5_000L, timeout);
+            }
+        }
+
+        private void handleError(JsonObject obj) {
+            lastServerEventMs = System.currentTimeMillis();
+            String code = readRequiredString(obj, "code", 32);
+            if (code == null) {
+                return;
+            }
+            if ("resume-not-found".equals(code)) {
+                partyState.setSessionId("");
+                sendHello(snapshot());
             }
         }
 
         private void handleMembers(JsonObject obj) {
-            if (!obj.has("players") || !obj.get("players").isJsonArray()) {
+            lastServerEventMs = System.currentTimeMillis();
+
+            if (!obj.has("members") || !obj.get("members").isJsonArray()) {
                 return;
             }
-            JsonArray arr = obj.getAsJsonArray("players");
-            List<String> members = new ArrayList<>(arr.size());
+
+            JsonArray arr = obj.get("members").getAsJsonArray();
+            ArrayList<String> members = new ArrayList<>();
             for (JsonElement el : arr) {
-                if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
-                    String name = el.getAsString().trim();
-                    if (!name.isEmpty() && name.length() <= MAX_PLAYER_LENGTH) {
-                        members.add(name);
-                    }
+                if (!el.isJsonPrimitive()) {
+                    continue;
                 }
+                JsonPrimitive prim = el.getAsJsonPrimitive();
+                if (!prim.isString()) {
+                    continue;
+                }
+                String name = prim.getAsString();
+                if (name == null || name.isBlank() || name.length() > MAX_PLAYER_LENGTH) {
+                    continue;
+                }
+                members.add(name);
             }
             partyMembers = Collections.unmodifiableList(members);
-            LOGGER.info("Party members updated: {}", members);
         }
 
-        private static String readRequiredString(JsonObject obj, String key, int maxLength) {
-            if (!obj.has(key)) {
+        private String readRequiredString(JsonObject obj, String key, int maxLen) {
+            if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) {
                 return null;
             }
-            if (!(obj.get(key) instanceof JsonPrimitive primitive) || !primitive.isString()) {
+            JsonPrimitive prim = obj.get(key).getAsJsonPrimitive();
+            if (!prim.isString()) {
                 return null;
             }
-            String value = primitive.getAsString();
-            if (value == null) {
+            String s = prim.getAsString();
+            if (s == null || s.isBlank() || s.length() > maxLen) {
                 return null;
             }
-
-            String trimmed = value.trim();
-            if (trimmed.isEmpty() || trimmed.length() > maxLength) {
-                return null;
-            }
-            return trimmed;
+            return s;
         }
 
-        private static Double readRequiredNumber(JsonObject obj, String key) {
-            if (!obj.has(key)) {
+        private Double readRequiredNumber(JsonObject obj, String key) {
+            if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) {
                 return null;
             }
-            if (!(obj.get(key) instanceof JsonPrimitive primitive) || !primitive.isNumber()) {
+            JsonPrimitive prim = obj.get(key).getAsJsonPrimitive();
+            if (!prim.isNumber()) {
                 return null;
             }
-
-            double value;
             try {
-                value = primitive.getAsDouble();
+                return prim.getAsDouble();
             } catch (RuntimeException ex) {
                 return null;
             }
+        }
 
-            if (!Double.isFinite(value)) {
+        private Long readOptionalLong(JsonObject obj, String key) {
+            if (!obj.has(key) || !obj.get(key).isJsonPrimitive()) {
                 return null;
             }
-            return value;
-        }
-
-        private static boolean isValidIdentifier(String value) {
-            String normalized = value.trim().toLowerCase(Locale.ROOT);
-            if (normalized.length() > MAX_SERVER_ID_LENGTH) {
-                return false;
+            JsonPrimitive prim = obj.get(key).getAsJsonPrimitive();
+            if (!prim.isNumber()) {
+                return null;
             }
-            return normalized.matches("[a-z0-9._:/\\-]+") && !normalized.contains("//");
+            try {
+                return prim.getAsLong();
+            } catch (RuntimeException ex) {
+                return null;
+            }
         }
 
-        private static boolean isWithinBounds(double x, double y, double z) {
+        private boolean isWithinBounds(double x, double y, double z) {
             if (Math.abs(x) > MAX_ABS_COORDINATE || Math.abs(z) > MAX_ABS_COORDINATE) {
                 return false;
             }
             return y >= MIN_Y && y <= MAX_Y;
+        }
+
+        private boolean isValidIdentifier(String s) {
+            if (s == null) {
+                return false;
+            }
+            String normalized = s.trim();
+            if (normalized.isEmpty() || normalized.length() > 96) {
+                return false;
+            }
+            for (int i = 0; i < normalized.length(); i++) {
+                char c = normalized.charAt(i);
+                if (Character.isLetterOrDigit(c)) {
+                    continue;
+                }
+                if (c == '_' || c == '-' || c == '.' || c == ':' || c == '/') {
+                    continue;
+                }
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private static final class PartySnapshot {
+        final String partyCode;
+        final String serverId;
+        final String instanceId;
+        final String sessionId;
+
+        PartySnapshot(String partyCode, String serverId, String instanceId, String sessionId) {
+            this.partyCode = partyCode == null ? "" : partyCode;
+            this.serverId = serverId == null ? "" : serverId;
+            this.instanceId = instanceId == null ? "" : instanceId;
+            this.sessionId = sessionId == null ? "" : sessionId;
+        }
+
+        boolean isValid() {
+            return !partyCode.isBlank() && !serverId.isBlank();
         }
     }
 }
