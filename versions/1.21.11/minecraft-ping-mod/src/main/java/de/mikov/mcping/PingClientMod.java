@@ -43,8 +43,8 @@ public class PingClientMod implements ClientModInitializer {
     private final PartyState partyState = new PartyState();
 
     private RelayClient relayClient;
-    private String lastKnownServerId = "";
     private String relayUrlInUse = "";
+    private String lastKnownServerId = "";
 
     private boolean pingKeyDown;
     private long pingKeyDownTime;
@@ -319,7 +319,7 @@ public class PingClientMod implements ClientModInitializer {
         try {
             HitResult crosshair = client.crosshairTarget;
             if (crosshair instanceof BlockHitResult blockHit && crosshair.getType() == HitResult.Type.BLOCK) {
-                return blockHit.getPos();
+                return toPingAnchor(blockHit);
             }
         } catch (Throwable ignored) {
         }
@@ -329,7 +329,7 @@ public class PingClientMod implements ClientModInitializer {
             if (client.player != null) {
                 HitResult target = client.player.raycast(MAX_PING_DISTANCE, 1.0F, false);
                 if (target instanceof BlockHitResult blockHit && target.getType() == HitResult.Type.BLOCK) {
-                    return blockHit.getPos();
+                    return toPingAnchor(blockHit);
                 }
             }
         } catch (Throwable ignored) {
@@ -338,9 +338,14 @@ public class PingClientMod implements ClientModInitializer {
         return null;
     }
 
+    private static Vec3d toPingAnchor(BlockHitResult blockHit) {
+        Vec3d faceNormal = Vec3d.of(blockHit.getSide().getVector());
+        return Vec3d.ofCenter(blockHit.getBlockPos()).add(faceNormal.multiply(0.501));
+    }
+
     public void playPingSound(MinecraftClient client, Vec3d pingPos) {
         float baseVolume = config.pingSoundVolume;
-        if (baseVolume <= 0.0f || client.player == null) return;
+        if (baseVolume <= 0.0f || client.player == null || client.world == null) return;
 
         double distance = Math.sqrt(
             (client.player.getX() - pingPos.x) * (client.player.getX() - pingPos.x)
@@ -353,16 +358,28 @@ public class PingClientMod implements ClientModInitializer {
             return;
         }
 
-        if (distance > PING_SOUND_MAX_DISTANCE) return;
-        float attenuation = 1.0f - (float) (distance / PING_SOUND_MAX_DISTANCE);
+        double maxAudibleDistance = configuredPingDistance > 0.0
+            ? Math.min(PING_SOUND_MAX_DISTANCE, configuredPingDistance)
+            : PING_SOUND_MAX_DISTANCE;
+        if (distance > maxAudibleDistance) return;
+
+        float attenuation = 1.0f - (float) (distance / maxAudibleDistance);
         float finalVolume = baseVolume * attenuation;
         if (finalVolume <= 0.001f) return;
-
-        client.getSoundManager().play(new PositionedSoundInstance(
-            PING_SOUND_EVENT, SoundCategory.PLAYERS,
-            finalVolume, 1.0f, client.world.random,
-            client.player.getX(), client.player.getY(), client.player.getZ()
-        ));
+        // Blend mostly-directional audio with a small non-directional layer,
+        // so sounds behind the player stay audible without losing direction cues.
+        float directionalVolume = finalVolume * 0.82f;
+        float omniVolume = finalVolume * 0.18f;
+        if (directionalVolume > 0.001f) {
+            client.getSoundManager().play(new PositionedSoundInstance(
+                PING_SOUND_EVENT, SoundCategory.PLAYERS,
+                directionalVolume, 1.0f, client.world.random,
+                pingPos.x, pingPos.y, pingPos.z
+            ));
+        }
+        if (omniVolume > 0.001f) {
+            client.getSoundManager().play(PositionedSoundInstance.ui(PING_SOUND_EVENT, 1.0f, omniVolume));
+        }
     }
 
     private void ensureRelayClientMatchesConfig(MinecraftClient client) {

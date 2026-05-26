@@ -385,7 +385,16 @@ public class RelayClient {
                 lastServerEventMs = System.currentTimeMillis();
 
                 Vec3d pingPos = new Vec3d(x, y, z);
-                pingManager.addPing(sender, pingPos, serverId, dimension, pingType);
+                boolean ownPing = sender.equalsIgnoreCase(getPlayerName());
+                client.execute(() -> {
+                    pingManager.addPing(sender, pingPos, serverId, dimension, pingType);
+                    if (!ownPing) {
+                        PingClientMod mod = PingClientMod.instance();
+                        if (mod != null) {
+                            mod.playPingSound(client, pingPos);
+                        }
+                    }
+                });
             } catch (RuntimeException ex) {
                 LOGGER.warn("Failed to handle relay message: {}", ex.getMessage());
             }
@@ -424,11 +433,17 @@ public class RelayClient {
         private void handleMembers(JsonObject obj) {
             lastServerEventMs = System.currentTimeMillis();
 
-            if (!obj.has("members") || !obj.get("members").isJsonArray()) {
+            String memberField = null;
+            if (obj.has("members") && obj.get("members").isJsonArray()) {
+                memberField = "members";
+            } else if (obj.has("players") && obj.get("players").isJsonArray()) {
+                memberField = "players";
+            }
+            if (memberField == null) {
                 return;
             }
 
-            JsonArray arr = obj.get("members").getAsJsonArray();
+            JsonArray arr = obj.get(memberField).getAsJsonArray();
             ArrayList<String> members = new ArrayList<>();
             for (JsonElement el : arr) {
                 if (!el.isJsonPrimitive()) {

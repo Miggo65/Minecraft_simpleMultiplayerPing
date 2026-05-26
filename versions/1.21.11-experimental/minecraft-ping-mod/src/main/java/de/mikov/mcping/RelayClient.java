@@ -258,11 +258,14 @@ public class RelayClient {
                         dimension);
 
                 Vec3d pingPos = new Vec3d(x, y, z);
+                boolean ownPing = sender.equalsIgnoreCase(getPlayerName());
                 client.execute(() -> {
                     pingManager.addPing(sender, pingPos, serverId, dimension, pingType);
-                    PingClientMod mod = PingClientMod.instance();
-                    if (mod != null) {
-                        mod.playPingSound(client, pingPos);
+                    if (!ownPing) {
+                        PingClientMod mod = PingClientMod.instance();
+                        if (mod != null) {
+                            mod.playPingSound(client, pingPos);
+                        }
                     }
                 });
             } catch (RuntimeException ignored) {

@@ -108,7 +108,10 @@ public class GeneralSettingsScreen extends BaseGlassScreen {
         config.pingLifetimeSeconds = PingConfig.clampLifetimeSeconds((int) Math.round(lifetimeSlider.getRealValue()));
         config.pingScale = PingConfig.clampPingScale((float) sizeSlider.getRealValue());
         config.pingSoundVolume = PingConfig.clampSoundVolume((float) soundVolumeSlider.getRealValue());
-        config.maxVisiblePingDistanceBlocks = PingConfig.clampVisiblePingDistance(pingDistanceSlider.getRealValue());
+        double pingDistance = pingDistanceSlider.getRealValue();
+        config.maxVisiblePingDistanceBlocks = pingDistance >= 5001.0
+            ? -1.0
+            : PingConfig.clampVisiblePingDistance(pingDistance);
         config.relayUrl = PingConfig.normalizeRelayUrl(relayUrlField.getText());
         config.save();
     }

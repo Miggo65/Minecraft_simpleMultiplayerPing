@@ -166,8 +166,10 @@ public class PlayerColorsScreen extends BaseGlassScreen {
         }
 
         // ── Color mode toggle ───────────────────────────────────
+        int safeModeIndex = Math.floorMod(config.playerColorMode, MODE_LABELS.length);
+        config.playerColorMode = safeModeIndex;
         modeButton = this.addDrawableChild(new FlatButtonWidget(cx - 100, modeY, 200, 20,
-                Text.literal(MODE_LABELS[config.playerColorMode]),
+                Text.literal(MODE_LABELS[safeModeIndex]),
                 () -> {
                     config.playerColorMode = (config.playerColorMode + 1) % MODE_LABELS.length;
                     config.save();
@@ -176,6 +178,7 @@ public class PlayerColorsScreen extends BaseGlassScreen {
 
         // ── Back button ─────────────────────────────────────────
         this.addDrawableChild(new FlatButtonWidget(cx - 100, backY, 200, 20, Text.literal("Back"), this::close));
+
     }
 
     private void ensureSelectedVisible() {
@@ -184,6 +187,10 @@ public class PlayerColorsScreen extends BaseGlassScreen {
     }
 
     private void updateHexField() {
+        if (hexField == null) {
+            return;
+        }
+
         if (selectedIndex >= 0 && selectedIndex < allNames.size()) {
             hexField.active = true;
             hexField.setEditable(true);

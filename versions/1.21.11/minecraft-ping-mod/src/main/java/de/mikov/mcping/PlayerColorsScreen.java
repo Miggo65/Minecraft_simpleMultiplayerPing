@@ -10,8 +10,10 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class PlayerColorsScreen extends BaseGlassScreen {
     private final PingConfig config;
@@ -28,6 +30,7 @@ public class PlayerColorsScreen extends BaseGlassScreen {
     private final List<String> allNames = new ArrayList<>();
     private int selectedIndex = -1;
     private int scrollOffset = 0;
+    private String partySnapshotKey = "";
     private FlatTextFieldWidget addNameField;
     private FlatTextFieldWidget hexField;
     private FlatButtonWidget modeButton;
@@ -49,32 +52,7 @@ public class PlayerColorsScreen extends BaseGlassScreen {
         allNames.clear();
         selectedIndex = -1;
         scrollOffset = 0;
-
-        // Get own name to exclude from list
-        String ownName = MinecraftClient.getInstance().getSession() != null
-                ? MinecraftClient.getInstance().getSession().getUsername() : "";
-
-        // Collect party members (excluding self)
-        List<String> members = relayClient != null ? relayClient.partyMembers() : List.of();
-        for (String m : members) {
-            if (!m.equalsIgnoreCase(ownName)) allNames.add(m);
-        }
-        // Add saved players not currently in party (excluding self)
-        if (config.playerColors != null) {
-            String ownKey = ownName.trim().toLowerCase(Locale.ROOT);
-            for (String saved : config.playerColors.keySet()) {
-                if (saved.equals(ownKey)) continue;
-                boolean found = false;
-                for (String name : allNames) {
-                    if (name.trim().toLowerCase(Locale.ROOT).equals(saved)) {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) allNames.add(saved);
-            }
-        }
-
+        partySnapshotKey = "";
         // ── Bottom-anchored layout ──────────────────────────────
         int backY = this.height / 2 + 66;
         int modeY = backY - 24;
@@ -166,8 +144,10 @@ public class PlayerColorsScreen extends BaseGlassScreen {
         }
 
         // ── Color mode toggle ───────────────────────────────────
+        int safeModeIndex = Math.floorMod(config.playerColorMode, MODE_LABELS.length);
+        config.playerColorMode = safeModeIndex;
         modeButton = this.addDrawableChild(new FlatButtonWidget(cx - 100, modeY, 200, 20,
-                Text.literal(MODE_LABELS[config.playerColorMode]),
+                Text.literal(MODE_LABELS[safeModeIndex]),
                 () -> {
                     config.playerColorMode = (config.playerColorMode + 1) % MODE_LABELS.length;
                     config.save();
@@ -176,6 +156,82 @@ public class PlayerColorsScreen extends BaseGlassScreen {
 
         // ── Back button ─────────────────────────────────────────
         this.addDrawableChild(new FlatButtonWidget(cx - 100, backY, 200, 20, Text.literal("Back"), this::close));
+
+        // Build list after all widgets exist (hexField is used by updateHexField).
+        rebuildNameList(true);
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (refreshPartyMembersIfChanged()) {
+            rebuildNameList(false);
+        }
+    }
+
+    private boolean refreshPartyMembersIfChanged() {
+        List<String> members = relayClient != null ? relayClient.partyMembers() : List.of();
+        String snapshot = members.toString();
+        if (snapshot.equals(partySnapshotKey)) {
+            return false;
+        }
+        partySnapshotKey = snapshot;
+        return true;
+    }
+
+    private void rebuildNameList(boolean resetSelection) {
+        String selectedName = null;
+        if (!resetSelection && selectedIndex >= 0 && selectedIndex < allNames.size()) {
+            selectedName = allNames.get(selectedIndex);
+        }
+
+        String ownName = MinecraftClient.getInstance().getSession() != null
+            ? MinecraftClient.getInstance().getSession().getUsername() : "";
+        String ownKey = ownName.trim().toLowerCase(Locale.ROOT);
+
+        Set<String> seen = new LinkedHashSet<>();
+        List<String> rebuilt = new ArrayList<>();
+
+        List<String> members = relayClient != null ? relayClient.partyMembers() : List.of();
+        for (String member : members) {
+            String normalized = member == null ? "" : member.trim().toLowerCase(Locale.ROOT);
+            if (normalized.isEmpty() || normalized.equals(ownKey) || !seen.add(normalized)) {
+                continue;
+            }
+            rebuilt.add(member.trim());
+        }
+
+        if (config.playerColors != null) {
+            for (String saved : config.playerColors.keySet()) {
+                if (saved == null) {
+                    continue;
+                }
+                String normalized = saved.trim().toLowerCase(Locale.ROOT);
+                if (normalized.isEmpty() || normalized.equals(ownKey) || !seen.add(normalized)) {
+                    continue;
+                }
+                rebuilt.add(saved.trim());
+            }
+        }
+
+        allNames.clear();
+        allNames.addAll(rebuilt);
+
+        if (selectedName != null) {
+            selectedIndex = -1;
+            for (int i = 0; i < allNames.size(); i++) {
+                if (allNames.get(i).equalsIgnoreCase(selectedName)) {
+                    selectedIndex = i;
+                    break;
+                }
+            }
+        } else if (resetSelection) {
+            selectedIndex = -1;
+        }
+
+        int maxScroll = Math.max(0, allNames.size() - visibleRows);
+        scrollOffset = Math.max(0, Math.min(maxScroll, scrollOffset));
+        updateHexField();
     }
 
     private void ensureSelectedVisible() {
@@ -184,6 +240,10 @@ public class PlayerColorsScreen extends BaseGlassScreen {
     }
 
     private void updateHexField() {
+        if (hexField == null) {
+            return;
+        }
+
         if (selectedIndex >= 0 && selectedIndex < allNames.size()) {
             hexField.active = true;
             hexField.setEditable(true);

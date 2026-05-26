@@ -349,7 +349,7 @@ public class PingClientMod implements ClientModInitializer {
 
     public void playPingSound(MinecraftClient client, Vec3d pingPos) {
         float baseVolume = config.pingSoundVolume;
-        if (baseVolume <= 0.0f || client.player == null) return;
+        if (baseVolume <= 0.0f || client.player == null || client.world == null) return;
 
         double distance = Math.sqrt(
             (client.player.getX() - pingPos.x) * (client.player.getX() - pingPos.x)
@@ -362,18 +362,22 @@ public class PingClientMod implements ClientModInitializer {
             return;
         }
 
-        if (distance > PING_SOUND_MAX_DISTANCE) return;
-        float attenuation = 1.0f - (float) (distance / PING_SOUND_MAX_DISTANCE);
+        double maxAudibleDistance = configuredPingDistance > 0.0
+            ? Math.min(PING_SOUND_MAX_DISTANCE, configuredPingDistance)
+            : PING_SOUND_MAX_DISTANCE;
+        if (distance > maxAudibleDistance) return;
+        float attenuation = 1.0f - (float) (distance / maxAudibleDistance);
         float finalVolume = baseVolume * attenuation;
         if (finalVolume <= 0.001f) return;
-
+        // Keep directional audio, but use a loudness floor so rear sounds are less extreme.
+        float softenedVolume = baseVolume * (0.35f + 0.65f * attenuation);
+        if (softenedVolume <= 0.001f) return;
         client.getSoundManager().play(new PositionedSoundInstance(
             PING_SOUND_EVENT, SoundCategory.PLAYERS,
-            finalVolume, 1.0f, client.world.random,
-            client.player.getX(), client.player.getY(), client.player.getZ()
+            softenedVolume, 1.0f, client.world.random,
+            pingPos.x, pingPos.y, pingPos.z
         ));
     }
-
     private void ensureRelayClientMatchesConfig(MinecraftClient client) {
         String desiredRelayUrl = PingConfig.normalizeRelayUrl(config.relayUrl);
         if (desiredRelayUrl.equals(relayUrlInUse)) {

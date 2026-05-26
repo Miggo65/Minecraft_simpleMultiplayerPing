@@ -14,7 +14,8 @@ import java.util.Map;
 public class PingConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("mcping-client.json");
-    private static final String DEFAULT_RELAY_URL = "ws://158.180.50.88:8787";
+    private static final String DEFAULT_RELAY_URL = "ws://132.145.243.149:8787";
+    private static final String LEGACY_DEFAULT_RELAY_URL = "ws://158.180.50.88:8787";
     private static final int DEFAULT_PING_LIFETIME_SECONDS = 10;
     private static final int DEFAULT_PING_COLOR_RGB = 0xE66D00;
     private static final int DEFAULT_NORMAL_COLOR_RGB = 0xE66D00;
@@ -83,7 +84,13 @@ public class PingConfig {
                 return config;
             }
 
-            config.relayUrl = normalizeRelayUrl(config.relayUrl);
+            String normalizedRelayUrl = normalizeRelayUrl(config.relayUrl);
+            boolean relayMigrated = false;
+            if (normalizeRelayUrl(LEGACY_DEFAULT_RELAY_URL).equals(normalizedRelayUrl)) {
+                normalizedRelayUrl = DEFAULT_RELAY_URL;
+                relayMigrated = true;
+            }
+            config.relayUrl = normalizedRelayUrl;
             config.pingLifetimeSeconds = clampLifetimeSeconds(config.pingLifetimeSeconds);
             config.pingColorRgb = normalizeRgb(config.pingColorRgb);
             config.normalColorRgb = normalizeRgb(config.normalColorRgb);
@@ -109,6 +116,9 @@ public class PingConfig {
             }
             if (config.customIconPath == null) {
                 config.customIconPath = DEFAULT_CUSTOM_ICON_PATH;
+            }
+            if (relayMigrated) {
+                config.save();
             }
             return config;
         } catch (IOException ex) {

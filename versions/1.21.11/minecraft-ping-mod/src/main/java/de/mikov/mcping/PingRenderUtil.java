@@ -1,13 +1,10 @@
 package de.mikov.mcping;
-
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.BufferBuilder;
 import net.minecraft.client.render.Camera;
-import net.minecraft.client.render.RenderLayer;
-import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.Tessellator;
 import net.minecraft.client.render.VertexFormats;
 import net.minecraft.client.util.math.MatrixStack;
@@ -16,6 +13,7 @@ import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11;
 
 import java.net.InetSocketAddress;
@@ -289,7 +287,7 @@ public class PingRenderUtil {
         // Centre dot
         bFill(m, buf,  0, cY,  1, cY + 1, black);
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     private static void drawWarningBillboard(Matrix4f m, int senderColor) {
@@ -312,7 +310,7 @@ public class PingRenderUtil {
         bFill(m, buf,  0, -7,  1, -4, black);
         bFill(m, buf,  0, -3,  1, -2, black);
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     private static void drawGoBillboard(Matrix4f m, int senderColor) {
@@ -346,7 +344,7 @@ public class PingRenderUtil {
         
         bFill(m, buf, 3, -4, 5, -3, sc); // row 6
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     // ── Diamond icon (smooth rotated square) ────────────────────────────────
@@ -366,7 +364,7 @@ public class PingRenderUtil {
         bDiamond(m, buf, cx, cy, 1.2f, shadeColor(senderColor, 0.50f));
         bDiamond(m, buf, cx, cy, 0.45f, 0xFF000000);
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     // ── Smooth circle icon ──────────────────────────────────────────────────
@@ -394,7 +392,7 @@ public class PingRenderUtil {
             bCircleFill(m, buf, cx, cy, r, 0.3f, shadeColor(senderColor, factor));
         }
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     // ── Star icon (4-point star, smooth) ────────────────────────────────────
@@ -432,7 +430,7 @@ public class PingRenderUtil {
         bDiamond(m, buf, cx, cy, 1.2f, dim);
         bDiamond(m, buf, cx, cy, 0.5f, 0xFF000000);
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     // ── Arrow (down-pointing, smooth) icon ──────────────────────────────────
@@ -490,7 +488,7 @@ public class PingRenderUtil {
         // Small bright diamond at center of head
         bDiamond(m, buf, cx, shaftBot + 1.2f, 0.8f, bright);
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     /** Draw an arbitrary quad (4 corners, single color). */
@@ -498,10 +496,10 @@ public class PingRenderUtil {
                                float x1, float y1, float x2, float y2,
                                float x3, float y3, float x4, float y4,
                                int argb) {
-        buf.vertex(m, x1, y1, 0).color(argb);
-        buf.vertex(m, x4, y4, 0).color(argb);
-        buf.vertex(m, x3, y3, 0).color(argb);
-        buf.vertex(m, x2, y2, 0).color(argb);
+        bVertexColor(buf, m, x1, y1, 0, argb);
+        bVertexColor(buf, m, x4, y4, 0, argb);
+        bVertexColor(buf, m, x3, y3, 0, argb);
+        bVertexColor(buf, m, x2, y2, 0, argb);
     }
 
     // ── Custom texture icon ─────────────────────────────────────────────────
@@ -580,7 +578,7 @@ public class PingRenderUtil {
             }
         }
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     // ── Icon dispatch ───────────────────────────────────────────────────────
@@ -653,7 +651,7 @@ public class PingRenderUtil {
             x += w + 1;
         }
 
-        RenderLayers.debugQuads().draw(buf.end());
+        drawPingQuads(buf);
     }
 
     private static float bitmapStringWidth(String text) {
@@ -670,6 +668,16 @@ public class PingRenderUtil {
 
     // ── Tessellator helper ──────────────────────────────────────────────────
 
+    private static void bVertexColor(BufferBuilder buf, Matrix4f m, float x, float y, float z, int argb) {
+        Vector4f transformed = new Vector4f(x, y, z, 1.0f).mul(m);
+        buf.vertex(transformed.x, transformed.y, transformed.z).color(argb);
+    }
+    private static void bVertexColor(BufferBuilder buf, Matrix4f m, float x, float y, float z,
+                                     int r, int g, int b, int a) {
+        Vector4f transformed = new Vector4f(x, y, z, 1.0f).mul(m);
+        buf.vertex(transformed.x, transformed.y, transformed.z).color(r, g, b, a);
+    }
+
     /** Add a coloured rectangle (one quad = 4 vertices) to the buffer. */
     private static void bFill(Matrix4f m, BufferBuilder buf,
                                float x1, float y1, float x2, float y2, int argb) {
@@ -677,10 +685,10 @@ public class PingRenderUtil {
         int r = (argb >>  16) & 0xFF;
         int g = (argb >>   8) & 0xFF;
         int b =  argb         & 0xFF;
-        buf.vertex(m, x1, y1, 0).color(r, g, b, a);
-        buf.vertex(m, x1, y2, 0).color(r, g, b, a);
-        buf.vertex(m, x2, y2, 0).color(r, g, b, a);
-        buf.vertex(m, x2, y1, 0).color(r, g, b, a);
+        bVertexColor(buf, m, x1, y1, 0, r, g, b, a);
+        bVertexColor(buf, m, x1, y2, 0, r, g, b, a);
+        bVertexColor(buf, m, x2, y2, 0, r, g, b, a);
+        bVertexColor(buf, m, x2, y1, 0, r, g, b, a);
     }
 
     /**
@@ -698,10 +706,10 @@ public class PingRenderUtil {
         int g = (argb >>   8) & 0xFF;
         int b =  argb         & 0xFF;
         // Vertices at top, left, bottom, right (counter-clockwise for quads)
-        buf.vertex(m, cx, cy - halfSize, 0).color(r, g, b, a);       // top
-        buf.vertex(m, cx - halfSize, cy, 0).color(r, g, b, a);       // left
-        buf.vertex(m, cx, cy + halfSize, 0).color(r, g, b, a);       // bottom
-        buf.vertex(m, cx + halfSize, cy, 0).color(r, g, b, a);       // right
+        bVertexColor(buf, m, cx, cy - halfSize, 0, r, g, b, a);       // top
+        bVertexColor(buf, m, cx - halfSize, cy, 0, r, g, b, a);       // left
+        bVertexColor(buf, m, cx, cy + halfSize, 0, r, g, b, a);       // bottom
+        bVertexColor(buf, m, cx + halfSize, cy, 0, r, g, b, a);       // right
     }
 
     /**
@@ -720,6 +728,10 @@ public class PingRenderUtil {
             if (halfW < 0.01f) continue;
             bFill(m, buf, cx - halfW, cy + y, cx + halfW, cy + yNext, argb);
         }
+    }
+
+    private static void drawPingQuads(BufferBuilder buf) {
+        PingRenderLayerAccess.NO_DEPTH_QUADS.draw(buf.end());
     }
 
     private static double sq(double v) { return v * v; }
