@@ -1,0 +1,10 @@
+{
+  "ping": {
+    "sounds": [
+      {
+        "name": "minecraft_ping_mod:ping",
+        "attenuation_distance": 64
+      }
+    ]
+  }
+}

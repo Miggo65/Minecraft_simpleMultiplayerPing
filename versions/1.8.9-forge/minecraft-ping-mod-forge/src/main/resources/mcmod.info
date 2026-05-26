@@ -1,0 +1,16 @@
+[
+  {
+    "modid": "minecraft_ping_mod",
+    "name": "SimpleMultiplayerPing (Forge 1.8.9)",
+    "description": "MVP Forge 1.8.9 port: local pings with world marker and positional sound.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "",
+    "updateUrl": "",
+    "authorList": ["Miko65"],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]
