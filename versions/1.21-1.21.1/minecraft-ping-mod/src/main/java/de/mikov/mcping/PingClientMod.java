@@ -80,9 +80,19 @@ public class PingClientMod implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
 
-        WorldRenderEvents.END.register(context -> {
+        // Only capture the frame's world projection here (basic projection *
+        // hurt tilt * view bobbing * nausea, as passed to WorldRenderer.render).
+        // Drawing during level rendering broke with shader packs, so the ping
+        // markers are projected on the CPU and drawn on the HUD instead.
+        WorldRenderEvents.START.register(context -> PingScreenProjection.capture(context.projectionMatrix()));
+
+        // This Fabric API has no HUD layer API: registered before the ping
+        // wheel overlay so the wheel stays on top of the markers.
+        HudRenderCallback.EVENT.register((drawContext, tickDelta) -> {
+            if (config == null) return;
             PingRenderUtil.renderWorldPings(
-                context.camera(),
+                drawContext,
+                client.gameRenderer.getCamera(),
                 client,
                 pingManager.activePings(System.currentTimeMillis(), partyState.serverId(), PingRenderUtil.currentDimensionKey(client)),
                 config

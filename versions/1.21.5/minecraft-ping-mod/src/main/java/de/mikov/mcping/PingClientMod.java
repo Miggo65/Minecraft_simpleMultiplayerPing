@@ -3,7 +3,9 @@ package de.mikov.mcping;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudLayerRegistrationCallback;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.fabricmc.fabric.api.client.rendering.v1.IdentifiedLayer;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
@@ -80,14 +82,27 @@ public class PingClientMod implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
 
-        WorldRenderEvents.END.register(context -> {
-            PingRenderUtil.renderWorldPings(
-                context.camera(),
-                client,
-                pingManager.activePings(System.currentTimeMillis(), partyState.serverId(), PingRenderUtil.currentDimensionKey(client)),
-                config
-            );
-        });
+        // Only capture the frame's world projection here (basic projection *
+        // hurt tilt * view bobbing * nausea, as passed to WorldRenderer.render).
+        // Drawing during level rendering broke with shader packs, so the ping
+        // markers are projected on the CPU and drawn on the HUD instead.
+        WorldRenderEvents.START.register(context -> PingScreenProjection.capture(context.projectionMatrix()));
+
+        // Ping markers are the first HUD layer, below all vanilla HUD elements.
+        HudLayerRegistrationCallback.EVENT.register(layeredDrawer -> layeredDrawer.attachLayerBefore(
+            IdentifiedLayer.MISC_OVERLAYS,
+            Identifier.of("minecraft_ping_mod", "ping_markers"),
+            (drawContext, tickCounter) -> {
+                if (config == null) return;
+                PingRenderUtil.renderWorldPings(
+                    drawContext,
+                    client.gameRenderer.getCamera(),
+                    client,
+                    pingManager.activePings(System.currentTimeMillis(), partyState.serverId(), PingRenderUtil.currentDimensionKey(client)),
+                    config
+                );
+            }
+        ));
 
         HudRenderCallback.EVENT.register((drawContext, tickDelta) -> {
             if (isPingWheelOpen) {

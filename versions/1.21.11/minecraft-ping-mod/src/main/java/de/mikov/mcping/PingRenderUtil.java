@@ -1,20 +1,14 @@
 package de.mikov.mcping;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.render.BufferBuilder;
 import net.minecraft.client.render.Camera;
-import net.minecraft.client.render.Tessellator;
-import net.minecraft.client.render.VertexFormats;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
-import org.joml.Vector4f;
-import org.lwjgl.opengl.GL11;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -114,21 +108,26 @@ public class PingRenderUtil {
 
     // ── World-space billboard rendering ─────────────────────────────────────
 
+    /** Buffer the icon/text helpers write into while {@link #renderWorldPings} runs. */
+    private static PingQuadBuffer currentQuads;
+
     /**
-     * Render all active pings as world-space billboards.
-     * Called from {@code WorldRenderEvents.END}.
+     * Render all active pings as camera-facing billboards, drawn on the HUD.
      *
-     * <p>We build our own MatrixStack (with the view rotation) and set
-     * {@code RenderSystem.getModelViewMatrix()} to identity so that vertex
-     * positions baked via the MatrixStack are the only transform the shader
-     * sees.  This avoids the double-transform issue that occurs when the
-     * shader's ModelViewMat is non-identity during world rendering.</p>
+     * <p>The billboards are still built in view space (view rotation, ping
+     * position, billboard rotation, scale), but every vertex is then projected
+     * on the CPU with the frame's world projection matrix
+     * ({@link PingScreenProjection}) and drawn as a GUI element. Nothing is
+     * rendered during level rendering, so shader packs cannot hide, tint or
+     * blur the pings.</p>
      */
-    public static void renderWorldPings(Camera camera,
+    public static void renderWorldPings(DrawContext context,
+                                         Camera camera,
                                          MinecraftClient client,
                                          List<PingRecord> pings, PingConfig config) {
+        Matrix4f projection = PingScreenProjection.consume();
         PlayerEntity player = client.player;
-        if (player == null || pings.isEmpty()) return;
+        if (projection == null || player == null || camera == null || pings.isEmpty()) return;
 
         long nowMs = System.currentTimeMillis();
         Vec3d cameraPos = camera.getCameraPos();
@@ -154,13 +153,9 @@ public class PingRenderUtil {
         MatrixStack matrices = new MatrixStack();
         matrices.multiply(new Quaternionf(camera.getRotation()).conjugate());
 
-        // Save and set GL state for ping rendering.
-        boolean depthWasEnabled = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
-        boolean depthMaskWas = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
-
-        // Disable depth test so pings render through blocks/walls.
-        GL11.glDisable(GL11.GL_DEPTH_TEST);
-        GL11.glDepthMask(false);
+        // Pings are drawn on the HUD, so they always show through blocks/walls.
+        currentQuads = new PingQuadBuffer(projection,
+                context.getScaledWindowWidth(), context.getScaledWindowHeight());
 
         for (PingRecord ping : pings) {
             double dx = ping.position().x - cameraPos.x;
@@ -200,7 +195,10 @@ public class PingRenderUtil {
                 float fadeProgress = (float)(nowMs - ping.expiresAtMs()) / PingManager.FADE_DURATION_MS;
                 fadeFactor = Math.max(0.0f, 1.0f - fadeProgress);
             }
-            if (fadeFactor <= 0.0f) continue;
+            if (fadeFactor <= 0.0f) {
+                matrices.pop();
+                continue;
+            }
 
             // Apply fade by shrinking the billboard
             worldScale *= fadeFactor;
@@ -231,9 +229,8 @@ public class PingRenderUtil {
             matrices.pop();
         }
 
-        // Restore previous GL state.
-        GL11.glDepthMask(depthMaskWas);
-        if (depthWasEnabled) GL11.glEnable(GL11.GL_DEPTH_TEST); else GL11.glDisable(GL11.GL_DEPTH_TEST);
+        PingGuiQuads.submit(context, currentQuads);
+        currentQuads = null;
     }
 
     // ── Billboard icon drawing ──────────────────────────────────────────────
@@ -253,9 +250,7 @@ public class PingRenderUtil {
         int sc    = senderColor | 0xFF000000;
         int black = 0xFF000000;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         // Outer outline
         bFill(m, buf, -1, cY - 3,  2, cY - 2, outline);
@@ -286,17 +281,13 @@ public class PingRenderUtil {
 
         // Centre dot
         bFill(m, buf,  0, cY,  1, cY + 1, black);
-
-        drawPingQuads(buf);
     }
 
     private static void drawWarningBillboard(Matrix4f m, int senderColor) {
         int sc    = senderColor | 0xFF000000;
         int black = 0xFF101010;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         bFill(m, buf,  0, -9,  1, -8, sc);
         bFill(m, buf, -1, -8,  2, -7, sc);
@@ -309,16 +300,12 @@ public class PingRenderUtil {
 
         bFill(m, buf,  0, -7,  1, -4, black);
         bFill(m, buf,  0, -3,  1, -2, black);
-
-        drawPingQuads(buf);
     }
 
     private static void drawGoBillboard(Matrix4f m, int senderColor) {
         int sc = senderColor | 0xFF000000;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         // Mast (Gleiche Farbe wie Flagge, Mast x=0)
         bFill(m, buf, 0, -9, 1, -1, sc);
@@ -343,8 +330,6 @@ public class PingRenderUtil {
         bFill(m, buf, 1, -5, 7, -4, sc); // row 5
         
         bFill(m, buf, 3, -4, 5, -3, sc); // row 6
-
-        drawPingQuads(buf);
     }
 
     // ── Diamond icon (smooth rotated square) ────────────────────────────────
@@ -353,9 +338,7 @@ public class PingRenderUtil {
         float cx = 0.5f, cy = -3.5f;
         int sc = senderColor | 0xFF000000;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         // Soft gradient: edge highlight → main → mid → dark center
         bDiamond(m, buf, cx, cy, 3.8f, shadeColor(senderColor, 1.12f));
@@ -363,8 +346,6 @@ public class PingRenderUtil {
         bDiamond(m, buf, cx, cy, 2.2f, shadeColor(senderColor, 0.78f));
         bDiamond(m, buf, cx, cy, 1.2f, shadeColor(senderColor, 0.50f));
         bDiamond(m, buf, cx, cy, 0.45f, 0xFF000000);
-
-        drawPingQuads(buf);
     }
 
     // ── Smooth circle icon ──────────────────────────────────────────────────
@@ -374,9 +355,7 @@ public class PingRenderUtil {
         float radius = 3.8f;
         float step = 0.15f;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         // Dark outline ring
         bCircleFill(m, buf, cx, cy, radius, 0.3f, shadeColor(senderColor, 0.5f));
@@ -391,8 +370,6 @@ public class PingRenderUtil {
             float factor = dimF + (brightF - dimF) * curved;
             bCircleFill(m, buf, cx, cy, r, 0.3f, shadeColor(senderColor, factor));
         }
-
-        drawPingQuads(buf);
     }
 
     // ── Star icon (4-point star, smooth) ────────────────────────────────────
@@ -403,9 +380,7 @@ public class PingRenderUtil {
         int outline = shadeColor(senderColor, 1.3f);
         int dim = shadeColor(senderColor, 0.6f);
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         // Background diamond (outline stays bright, corners show fill)
         int cornerColor = shadeColor(senderColor, 0.5f);
@@ -429,8 +404,6 @@ public class PingRenderUtil {
         bDiamond(m, buf, cx, cy, 1.8f, sc);
         bDiamond(m, buf, cx, cy, 1.2f, dim);
         bDiamond(m, buf, cx, cy, 0.5f, 0xFF000000);
-
-        drawPingQuads(buf);
     }
 
     // ── Arrow (down-pointing, smooth) icon ──────────────────────────────────
@@ -442,9 +415,7 @@ public class PingRenderUtil {
         int dim    = shadeColor(senderColor, 0.6f);
         int dark   = shadeColor(senderColor, 0.35f);
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         // Arrow geometry: shaft on top, chevron head below
         float shaftTop = cy - 3.5f;
@@ -487,12 +458,10 @@ public class PingRenderUtil {
         bFill(m, buf, cx - 0.35f, shaftTop + 0.8f, cx + 0.35f, shaftBot, bright);
         // Small bright diamond at center of head
         bDiamond(m, buf, cx, shaftBot + 1.2f, 0.8f, bright);
-
-        drawPingQuads(buf);
     }
 
     /** Draw an arbitrary quad (4 corners, single color). */
-    private static void bQuad(Matrix4f m, BufferBuilder buf,
+    private static void bQuad(Matrix4f m, PingQuadBuffer buf,
                                float x1, float y1, float x2, float y2,
                                float x3, float y3, float x4, float y4,
                                int argb) {
@@ -563,9 +532,7 @@ public class PingRenderUtil {
         float halfH = h / 2f;
         float yOff = -4 - halfH;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         for (int row = 0; row < h; row++) {
             for (int col = 0; col < w; col++) {
@@ -577,8 +544,6 @@ public class PingRenderUtil {
                 bFill(m, buf, px, py, px + 1, py + 1, argb);
             }
         }
-
-        drawPingQuads(buf);
     }
 
     // ── Icon dispatch ───────────────────────────────────────────────────────
@@ -617,9 +582,7 @@ public class PingRenderUtil {
         float totalW = bitmapStringWidth(text);
         float x = -totalW / 2f;
 
-        Tessellator tess = Tessellator.getInstance();
-        BufferBuilder buf = tess.begin(VertexFormat.DrawMode.QUADS,
-                                        VertexFormats.POSITION_COLOR);
+        PingQuadBuffer buf = currentQuads;
 
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -650,8 +613,6 @@ public class PingRenderUtil {
             }
             x += w + 1;
         }
-
-        drawPingQuads(buf);
     }
 
     private static float bitmapStringWidth(String text) {
@@ -666,20 +627,18 @@ public class PingRenderUtil {
         return w > 0 ? w - 1 : 0;
     }
 
-    // ── Tessellator helper ──────────────────────────────────────────────────
+    // ── Quad helper ─────────────────────────────────────────────────────────
 
-    private static void bVertexColor(BufferBuilder buf, Matrix4f m, float x, float y, float z, int argb) {
-        Vector4f transformed = new Vector4f(x, y, z, 1.0f).mul(m);
-        buf.vertex(transformed.x, transformed.y, transformed.z).color(argb);
+    private static void bVertexColor(PingQuadBuffer buf, Matrix4f m, float x, float y, float z, int argb) {
+        buf.vertex(m, x, y, z, argb);
     }
-    private static void bVertexColor(BufferBuilder buf, Matrix4f m, float x, float y, float z,
+    private static void bVertexColor(PingQuadBuffer buf, Matrix4f m, float x, float y, float z,
                                      int r, int g, int b, int a) {
-        Vector4f transformed = new Vector4f(x, y, z, 1.0f).mul(m);
-        buf.vertex(transformed.x, transformed.y, transformed.z).color(r, g, b, a);
+        buf.vertex(m, x, y, z, (a << 24) | (r << 16) | (g << 8) | b);
     }
 
     /** Add a coloured rectangle (one quad = 4 vertices) to the buffer. */
-    private static void bFill(Matrix4f m, BufferBuilder buf,
+    private static void bFill(Matrix4f m, PingQuadBuffer buf,
                                float x1, float y1, float x2, float y2, int argb) {
         int a = (argb >>> 24) & 0xFF;
         int r = (argb >>  16) & 0xFF;
@@ -699,7 +658,7 @@ public class PingRenderUtil {
      * @param cy center Y
      * @param halfSize half-diagonal length (distance from center to any tip)
      */
-    private static void bDiamond(Matrix4f m, BufferBuilder buf,
+    private static void bDiamond(Matrix4f m, PingQuadBuffer buf,
                                   float cx, float cy, float halfSize, int argb) {
         int a = (argb >>> 24) & 0xFF;
         int r = (argb >>  16) & 0xFF;
@@ -716,7 +675,7 @@ public class PingRenderUtil {
      * Draw a filled circle using horizontal scanline quads.
      * With step=0.3, a radius-5 circle produces ~34 quads — smooth and fast.
      */
-    private static void bCircleFill(Matrix4f m, BufferBuilder buf,
+    private static void bCircleFill(Matrix4f m, PingQuadBuffer buf,
                                      float cx, float cy, float radius,
                                      float step, int argb) {
         float rSq = radius * radius;
@@ -730,9 +689,6 @@ public class PingRenderUtil {
         }
     }
 
-    private static void drawPingQuads(BufferBuilder buf) {
-        PingRenderLayerAccess.NO_DEPTH_QUADS.draw(buf.end());
-    }
 
     private static double sq(double v) { return v * v; }
 

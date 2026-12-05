@@ -4,7 +4,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.sound.PositionedSoundInstance;
@@ -80,12 +80,21 @@ public class PingClientMod implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
 
-        WorldRenderEvents.END.register(context -> {
+        // Ping markers are drawn on the HUD (below all vanilla HUD elements),
+        // projected with the matrix WorldRendererPingMixin captures each frame.
+        // Drawing them during level rendering broke with shader packs.
+        HudElementRegistry.addFirst(Identifier.of("minecraft_ping_mod", "ping_markers"), (drawContext, tickCounter) -> {
+            if (config == null) return;
             PingRenderUtil.renderWorldPings(
-                context.camera(),
-                client,
-                pingManager.activePings(System.currentTimeMillis(), partyState.serverId(), PingRenderUtil.currentDimensionKey(client)),
-                config
+                    drawContext,
+                    client.gameRenderer.getCamera(),
+                    client,
+                    pingManager.activePings(
+                            System.currentTimeMillis(),
+                            partyState.serverId(),
+                            PingRenderUtil.currentDimensionKey(client)
+                    ),
+                    config
             );
         });
 

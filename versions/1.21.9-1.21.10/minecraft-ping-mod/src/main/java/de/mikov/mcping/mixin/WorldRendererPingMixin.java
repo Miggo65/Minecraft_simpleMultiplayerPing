@@ -1,8 +1,6 @@
 package de.mikov.mcping.mixin;
 
-import de.mikov.mcping.PingClientMod;
-import de.mikov.mcping.PingRenderUtil;
-import net.minecraft.client.MinecraftClient;
+import de.mikov.mcping.PingScreenProjection;
 import net.minecraft.client.render.Camera;
 import net.minecraft.client.render.WorldRenderer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -11,14 +9,19 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Replaces the removed {@code WorldRenderEvents.END} callback from Fabric API.
- * Injects at the end of {@link WorldRenderer#render} to draw world-space ping markers.
+ * Captures the frame's world projection matrix so the HUD can project ping
+ * markers onto the screen. Nothing is drawn here: rendering custom geometry
+ * during level rendering is what broke with shader packs.
+ * <p>
+ * {@code projectionMatrix} is the matrix GameRenderer builds from the FOV,
+ * hurt tilt, view bobbing and nausea distortion; {@code positionMatrix} is
+ * only the camera rotation, which PingRenderUtil applies itself.
  */
 @Mixin(WorldRenderer.class)
 public class WorldRendererPingMixin {
 
-    @Inject(method = "render", at = @At("RETURN"))
-    private void mcping$renderWorldPings(
+    @Inject(method = "render", at = @At("HEAD"))
+    private void mcping$captureProjection(
             net.minecraft.client.util.ObjectAllocator objectAllocator,
             net.minecraft.client.render.RenderTickCounter renderTickCounter,
             boolean renderBlockOutline,
@@ -31,19 +34,6 @@ public class WorldRendererPingMixin {
             boolean bl,
             CallbackInfo ci
     ) {
-        MinecraftClient client = MinecraftClient.getInstance();
-        PingClientMod mod = PingClientMod.instance();
-        if (mod == null || mod.config() == null) return;
-
-        PingRenderUtil.renderWorldPings(
-                camera,
-                client,
-                mod.getPingManager().activePings(
-                        System.currentTimeMillis(),
-                        mod.getPartyState().serverId(),
-                        PingRenderUtil.currentDimensionKey(client)
-                ),
-                mod.config()
-        );
+        PingScreenProjection.capture(projectionMatrix);
     }
 }
