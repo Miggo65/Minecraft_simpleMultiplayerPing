@@ -1,5 +1,8 @@
 package de.mikov.mcping;
 
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
+import net.minecraft.client.gui.screen.Screen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
@@ -56,7 +59,6 @@ public class PingClientMod implements ClientModInitializer {
     private PingType selectedPingType = PingType.NORMAL;
     private Vec3d savedPingTarget = null;
     private boolean socialKeyUnbound = false;
-    private boolean worldMapMiddleDown = false;
 
     @Override
     public void onInitializeClient() {
@@ -81,6 +83,17 @@ public class PingClientMod implements ClientModInitializer {
         ));
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+
+        // Xaero's WorldMap: middle click on the map pings that spot.
+        ScreenEvents.AFTER_INIT.register((mc, screen, scaledWidth, scaledHeight) -> {
+            if (!XaeroCompatBridge.isWorldMapScreen(screen)) return;
+            ScreenMouseEvents.allowMouseClick(screen).register((s, mouseX, mouseY, button) -> {
+                if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+                    pingAtWorldMapCursor(mc, s);
+                }
+                return true;
+            });
+        });
 
         // Only capture the frame's world projection here (basic projection *
         // hurt tilt * view bobbing * nausea, as passed to WorldRenderer.render).
@@ -179,33 +192,12 @@ public class PingClientMod implements ClientModInitializer {
         boolean pressed = isKeyPhysicallyPressed(pingKey);
         long now = System.currentTimeMillis();
 
-        // Handle Xaero's WorldMap middle-click ping
+        // Xaero's WorldMap open: no wheel/ping key handling here, middle clicks
+        // on the map are handled by pingAtWorldMapCursor (screen mouse event).
         if (client.currentScreen != null && XaeroCompatBridge.isWorldMapScreen(client.currentScreen)) {
-            boolean middleDown = GLFW.glfwGetMouseButton(client.getWindow().getHandle(), GLFW.GLFW_MOUSE_BUTTON_MIDDLE) == GLFW.GLFW_PRESS;
-            if (middleDown && !worldMapMiddleDown) {
-                worldMapMiddleDown = true;
-                Vec3d worldPos = XaeroCompatBridge.getWorldMapMouseBlockPos(client.currentScreen);
-                if (worldPos != null) {
-                    sendPingAtPosition(client, worldPos, PingType.NORMAL);
-                    // Force worldmap to refresh by re-initializing the screen next tick
-                    var screenRef = client.currentScreen;
-                    client.execute(() -> {
-                        if (client.currentScreen == screenRef && screenRef != null) {
-                            screenRef.resize(
-                                client,
-                                client.getWindow().getScaledWidth(),
-                                client.getWindow().getScaledHeight()
-                            );
-                        }
-                    });
-                }
-            } else if (!middleDown) {
-                worldMapMiddleDown = false;
-            }
             pingKeyDown = false;
             return;
         }
-        worldMapMiddleDown = false;
 
         // Key just pressed
         if (pressed && !pingKeyDown) {
@@ -310,6 +302,30 @@ public class PingClientMod implements ClientModInitializer {
         }
 
         sendPingAtPosition(client, pos, pingType);
+    }
+
+    /**
+     * Middle click on Xaero's world map pings the block under the cursor.
+     * Driven by a screen mouse event: polling the button in the client tick
+     * broke on 26.x (MouseHandler only tracks buttons while no screen is
+     * open) and could miss short clicks between two ticks.
+     */
+    private void pingAtWorldMapCursor(MinecraftClient client, Screen screen) {
+        Vec3d worldPos = XaeroCompatBridge.getWorldMapMouseBlockPos(screen);
+        if (worldPos == null) {
+            return;
+        }
+        sendPingAtPosition(client, worldPos, PingType.NORMAL);
+        // Force worldmap to refresh by re-initializing the screen next tick
+        client.execute(() -> {
+            if (client.currentScreen == screen) {
+                screen.resize(
+                    client,
+                    client.getWindow().getScaledWidth(),
+                    client.getWindow().getScaledHeight()
+                );
+            }
+        });
     }
 
     public void sendPingAtPosition(MinecraftClient client, Vec3d pos, PingType pingType) {

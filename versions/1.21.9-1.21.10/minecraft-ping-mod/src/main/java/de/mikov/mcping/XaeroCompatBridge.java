@@ -411,11 +411,24 @@ public final class XaeroCompatBridge {
             int x = getIntFieldDeep(screen, "mouseBlockPosX");
             int y = getIntFieldDeep(screen, "mouseBlockPosY");
             int z = getIntFieldDeep(screen, "mouseBlockPosZ");
+            if (y == UNKNOWN_MAP_HEIGHT) {
+                // Xaero has no height for this spot (not mapped, ambiguous Y):
+                // use the player's height instead of y=32767 in the sky.
+                y = fallbackPingHeight();
+            }
             return new Vec3d(x + 0.5, y, z + 0.5);
         } catch (Exception e) {
             LOGGER.debug("Failed to read WorldMap mouseBlockPos: {}", e.getMessage());
             return null;
         }
+    }
+
+    /** Xaero's GuiMap stores this in mouseBlockPosY when the height is unknown. */
+    private static final int UNKNOWN_MAP_HEIGHT = 32767;
+
+    private static int fallbackPingHeight() {
+        var player = net.minecraft.client.MinecraftClient.getInstance().player;
+        return player != null ? (int) Math.floor(player.getY()) : 64;
     }
 
     private static double getDoubleFieldDeep(Object obj, String fieldName) throws Exception {
