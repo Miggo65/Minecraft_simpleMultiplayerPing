@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "package": "de.mikov.mcping.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "GameRendererPingMixin",
+    "XaeroTemporaryWaypointFunctionMixin",
+    "XaeroWaypointWorldRenderReaderMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
